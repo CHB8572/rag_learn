@@ -43,7 +43,7 @@ index_module = IndexConstructionModule(model_name="modules/models/bge-small-zh-v
 # 构建FAISS索引
 vector_store = index_module.build_vector_index(chunks)
 
-print(f"索引向量数量:{vector_store.index.notal}")
+print(f"索引向量数量:{vector_store.index.ntotal}")
 print(f"索引向量维度:{vector_store.index.d}")
 
 # ==========================
