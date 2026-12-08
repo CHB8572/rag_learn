@@ -54,7 +54,6 @@ class IndexConstructionModule:
             embedding=query_vector,
             k=top_k
         )
-
         pass
 
     def save_index(self):

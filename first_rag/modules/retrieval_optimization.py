@@ -5,7 +5,7 @@ retrieval_optimization.py
 创建时间：2026/12/8
 """
 from typing import List, Dict, Any
-
+import jieba
 from langchain_community.retrievers import BM25Retriever
 from langchain_community.vectorstores import FAISS
 from langchain_core.documents import Document
@@ -44,7 +44,7 @@ class RetrievalOptimizationModule:
         reranked_docs = self._rrf_rerank(vector_docs, bm25_docs)
         return reranked_docs[:top_k]
 
-    def _rrf_rerank(self, vector_results:List[Document], bm25_results:List[Document]) -> List[Document]:
+    def _rrf_rerank(self, vector_results: List[Document], bm25_results: List[Document]) -> List[Document]:
         """RRF(Reciprocal Rank Fusion)重排"""
         # RRF融合算法
         rrf_scores = {}
@@ -72,7 +72,7 @@ class RetrievalOptimizationModule:
         # 先进行向量检索
         vector_retriever = self.vectorstore.as_retriever(
             search_type="similarity",
-            search_kwargs={"k": top_k*3, "filter":filters}
+            search_kwargs={"k": top_k*3, "filter": filters}
         )
         results = vector_retriever.invoke(query)
         return results[:top_k]
