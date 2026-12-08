@@ -12,7 +12,7 @@ from modules.retrieval_optimization import RetrievalOptimizationModule
 # 1. 测试数据准备模块
 # ==========================
 
-data_module = DataPreparationModule("/data")
+data_module = DataPreparationModule("./data")
 
 documents = data_module.load_document()
 chunks = data_module._markdown_header_split()
@@ -23,6 +23,8 @@ print(f"有{len(chunks)}子文档")
 
 # 查看第一个父文档
 print("\n第一个父文档：")
+assert len(documents) > 0, "没有加载到文档"
+
 print(documents[0].page_content[:300])
 print(documents[0].metadata)
 
@@ -37,18 +39,39 @@ for i, chunk in enumerate(chunks[:3], start=1):
 # ==========================
 
 print("========== 索引建立测试 ==========")
-index_module = IndexConstructionModule()
+index_module = IndexConstructionModule(model_name="modules/models/bge-small-zh-v1.5")
 # 构建FAISS索引
 vector_store = index_module.build_vector_index(chunks)
 
 print(f"索引向量数量:{vector_store.index.notal}")
 print(f"索引向量维度:{vector_store.index.d}")
 
+# ==========================
+# 3. 测试索引检索优化模块
+# ==========================
+retrieval_module = RetrievalOptimizationModule(vectorstore=vector_store, chunks=chunks)
 
 
+def print_results(title, results):
+    print(f"\n========== {title} ==========")
+
+    for rank, doc in enumerate(results, start=1):
+        print(f"排名：{rank}")
+        print(f"名称：{doc.metadata.get('name')}")
+        print(f"分类：{doc.metadata.get('category')}")
+        print(f"子文档ID：{doc.metadata.get('chunk_id')}")
+        print(f"内容：{doc.page_content[:150]}")
+        print("-" * 50)
 
 
-
-
-
+query = "宫保鸡丁需要准备什么材料"
+# 向量检索
+vector_results = retrieval_module.vector_retriever.invoke(query)
+# bm25检索
+bm25_results = retrieval_module.bm25_retriever.invoke(query)
+# 混合检索
+hybrid_results = retrieval_module.hybrid_search(query)
+print_results("向量检索", vector_results)
+print_results("BM25检索", bm25_results)
+print_results("混合检索", hybrid_results)
 
