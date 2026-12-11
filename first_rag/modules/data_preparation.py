@@ -35,7 +35,7 @@ class DataPreparationModule:
                 "source": str(file_path),
                 "parent_id": parent_id,
                 "name": file_path.stem,
-                "category": file_path.parent.name,
+                "category": self._extract_category(file_path),
                 "doc_type": "parent"
 
             })
@@ -94,3 +94,12 @@ class DataPreparationModule:
             if parent_id in self.parent_docs_map:
                 parent_docs.append(self.parent_docs_map[parent_id])
         return parent_docs
+
+    def _extract_category(self, file_path: Path) -> str:
+        # 提取文档路径上的category字段
+        parts = file_path.parts
+        if "dishes" in parts:
+            index = parts.index("dishes")
+            if index + 1 < len(parts) - 1:
+                return parts[index + 1]
+        return file_path.parent.name

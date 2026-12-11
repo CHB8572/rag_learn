@@ -49,6 +49,7 @@ print(f"索引向量维度:{vector_store.index.d}")
 # ==========================
 # 3. 测试索引检索优化模块
 # ==========================
+print("========== 索引检索优化测试 ==========")
 retrieval_module = RetrievalOptimizationModule(vectorstore=vector_store, chunks=chunks)
 
 
@@ -74,4 +75,3 @@ hybrid_results = retrieval_module.hybrid_search(query)
 print_results("向量检索", vector_results)
 print_results("BM25检索", bm25_results)
 print_results("混合检索", hybrid_results)
-
