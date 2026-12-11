@@ -6,23 +6,23 @@ main.py
 """
 
 from modules.data_preparation import DataPreparationModule
-from modules.data_preparation import MarkdownHeaderTextSplitter
-
-data_module = DataPreparationModule("./data")
-documents = data_module.load_document()
-# 切分子文档
-chunks = data_module._markdown_header_split()
-
-print(len(documents))
-print(len(chunks))
-print(len(data_module.parent_child_map))
-
-if documents:
-    print(documents[0].page_content)
-
-if chunks:
-    print("子文档")
-    print(chunks[0].page_content)
+from modules.generation_intergration import GenerationIntegrationModule
+from modules.index_construction import IndexConstructionModule
+from modules.retrieval_optimization import RetrievalOptimizationModule
 
 
-print(f"共加载了{len(documents)}个文档")
+class RecipeRAGSystem:
+    """食谱RAG系统主类"""
+    def __init__(self, config=None):
+        self.config = config
+        self.data_module = None
+        self.index_module = None
+        self.retrival_module = None
+        self.generation_module = None
+
+
+    def initialize_system(self):
+        self.data_module
+
+
+

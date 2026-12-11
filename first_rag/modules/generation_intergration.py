@@ -5,6 +5,7 @@
 import os
 import logging
 from typing import List
+from dotenv import load_dotenv
 
 from langchain_core.prompts import ChatPromptTemplate, PromptTemplate
 from langchain_community.chat_models.moonshot import MoonshotChat
@@ -36,6 +37,8 @@ class GenerationIntegrationModule:
     def setup_llm(self):
         """初始化大语言模型"""
         logger.info(f"正在初始化LLM: {self.model_name}")
+        # 加载.env文件里的Key
+        load_dotenv()
 
         api_key = os.getenv("MOONSHOT_API_KEY")
         if not api_key:
@@ -58,10 +61,7 @@ class GenerationIntegrationModule:
             query: 用户查询
             context_docs: 上下文文档列表
 
-
- \
-       \
-       eturns:
+        Returns:
             生成的回答
         """
         context = self._build_context(context_docs)
