@@ -5,6 +5,7 @@ data_preparation.py
 创建时间：2026/11/28
 """
 import uuid
+import hashlib
 from typing import List
 from langchain_core.documents import Document
 from langchain_text_splitters import MarkdownHeaderTextSplitter
@@ -30,7 +31,10 @@ class DataPreparationModule:
         data_path = Path(self.data_path)
         for file_path in data_path.rglob("*.md"):
             content = file_path.read_text(encoding="utf-8")
-            parent_id = str(uuid.uuid4())
+            # 相对路径保证跨启动一致；正文摘要让内容修改后旧索引自动失效。
+            relative_path = file_path.relative_to(data_path).as_posix()
+            content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+            parent_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{relative_path}:{content_hash}"))
             doc = Document(page_content=content, metadata={
                 "source": str(file_path),
                 "parent_id": parent_id,
@@ -48,6 +52,9 @@ class DataPreparationModule:
         return self.documents
 
     def _markdown_header_split(self) -> List[Document]:
+        # 重复分块时重建映射，避免同一批文档被重复加入。
+        self.chunks.clear()
+        self.parent_child_map.clear()
         head_spliter = [
             ("#", "Header 1"),
             ("##", "Header 2"),
@@ -67,7 +74,9 @@ class DataPreparationModule:
                 chunk.metadata.update(doc.metadata)
                 # 后修改 会覆盖掉父文档原有的metadata
                 chunk.metadata["doc_type"] = "child"
-                chunk.metadata["chunk_id"] = str(uuid.uuid4())
+                chunk.metadata["chunk_id"] = str(uuid.uuid5(
+                    uuid.UUID(doc.metadata["parent_id"]), f"{index}:{chunk.page_content}"
+                ))
                 chunk.metadata["chunk_index"] = index
 
                 self.chunks.append(chunk)

@@ -12,6 +12,7 @@ from langchain_community.chat_models.moonshot import MoonshotChat
 from langchain_core.documents import Document
 from langchain_core.runnables import RunnablePassthrough
 from langchain_core.output_parsers import StrOutputParser
+from langchain_deepseek import ChatDeepSeek
 
 logger = logging.getLogger(__name__)
 
@@ -40,15 +41,23 @@ class GenerationIntegrationModule:
         # 加载.env文件里的Key
         load_dotenv()
 
-        api_key = os.getenv("MOONSHOT_API_KEY")
+        api_key = os.getenv("DEEPSEEK_API_KEY")
         if not api_key:
-            raise ValueError("请设置 MOONSHOT_API_KEY 环境变量")
+            raise ValueError("请设置 DEEPSEEK_API_KEY 环境变量")
 
-        self.llm = MoonshotChat(
+        # self.llm = MoonshotChat(
+        #     model=self.model_name,
+        #     temperature=self.temperature,
+        #     max_tokens=self.max_tokens,
+        #     moonshot_api_key=api_key
+        # )
+
+        self.llm = ChatDeepSeek(
             model=self.model_name,
             temperature=self.temperature,
             max_tokens=self.max_tokens,
-            moonshot_api_key=api_key
+            api_key=api_key,
+            base_url="https://api.deepseek.com/v1"
         )
 
         logger.info("LLM初始化完成")
@@ -264,7 +273,7 @@ class GenerationIntegrationModule:
         # 提取菜品名称
         dish_names = []
         for doc in context_docs:
-            dish_name = doc.metadata.get('dish_name', '未知菜品')
+            dish_name = doc.metadata.get('name', '未知菜品')
             if dish_name not in dish_names:
                 dish_names.append(dish_name)
 
@@ -385,8 +394,8 @@ class GenerationIntegrationModule:
         for i, doc in enumerate(docs, 1):
             # 添加元数据信息
             metadata_info = f"【食谱 {i}】"
-            if 'dish_name' in doc.metadata:
-                metadata_info += f" {doc.metadata['dish_name']}"
+            if 'name' in doc.metadata:
+                metadata_info += f" {doc.metadata['name']}"
             if 'category' in doc.metadata:
                 metadata_info += f" | 分类: {doc.metadata['category']}"
             if 'difficulty' in doc.metadata:
@@ -395,9 +404,12 @@ class GenerationIntegrationModule:
             # 构建文档文本
             doc_text = f"{metadata_info}\n{doc.page_content}\n"
 
-            # 检查长度限制
-            if current_length + len(doc_text) > max_length:
+            # 超出长度限制时截断当前文档，避免单篇过长导致上下文为空
+            remaining = max_length - current_length
+            if remaining <= 0:
                 break
+            if len(doc_text) > remaining:
+                doc_text = doc_text[:remaining]
 
             context_parts.append(doc_text)
             current_length += len(doc_text)

@@ -48,21 +48,23 @@ class RetrievalOptimizationModule:
 
     def _rrf_rerank(self, vector_results: List[Document], bm25_results: List[Document]) -> List[Document]:
         """RRF(Reciprocal Rank Fusion)重排"""
-        # RRF融合算法
+        # RRF融合算法，用 chunk_id 标识文档（两路检索返回的是不同的 Document 对象）
         rrf_scores = {}
         k = 60  # RRF算法
         # 计算向量检索的RRF分数
         for rank, doc in enumerate(vector_results):
-            doc_id = id(doc)
-            rrf_scores[doc_id] = rrf_scores.get(doc_id, 0) + 1/(k+rank+1)
+            chunk_id = doc.metadata["chunk_id"]
+            rrf_scores[chunk_id] = rrf_scores.get(chunk_id, 0) + 1/(k+rank+1)
 
         # 计算BM25检索的RRF分数
         for rank, doc in enumerate(bm25_results):
-            doc_id = id(doc)
-            rrf_scores[doc_id] = rrf_scores.get(doc_id, 0) + 1/(k+rank+1)
+            chunk_id = doc.metadata["chunk_id"]
+            rrf_scores[chunk_id] = rrf_scores.get(chunk_id, 0) + 1/(k+rank+1)
 
         # 合并所有文档并按RRF分数排序
-        all_docs = {id(doc): doc for doc in vector_results + bm25_results}
+        all_docs = {}
+        for doc in vector_results + bm25_results:
+            all_docs[doc.metadata["chunk_id"]] = doc
         sorted_docs = sorted(all_docs.items(),
                              key=lambda x: rrf_scores.get(x[0], 0),
                              reverse=True)

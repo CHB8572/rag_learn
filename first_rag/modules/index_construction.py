@@ -50,11 +50,10 @@ class IndexConstructionModule:
         """相似度检索"""
         # 将用户问题转化为向量
         query_vector = self.embeddings.embed_query(query)
-        self.vectorstore.similarity_search_by_vector(
+        return self.vectorstore.similarity_search_by_vector(
             embedding=query_vector,
             k=top_k
         )
-        pass
 
     def save_index(self):
         """保存向量索引"""
@@ -65,8 +64,8 @@ class IndexConstructionModule:
         Path(self.index_save_path).mkdir(parents=True, exist_ok=True)
         self.vectorstore.save_local(self.index_save_path)
 
-    def load_index(self):
-        """加载向量索引"""
+    def load_index(self, chunks: List[Document] = None):
+        """加载索引；传入当前分块时，拒绝旧随机 ID 或内容已过期的缓存。"""
         if not self.embeddings:
             self.setup_embeddings()
 
@@ -84,4 +83,18 @@ class IndexConstructionModule:
             folder_path=self.index_save_path,
             allow_dangerous_deserialization=True
         )
+        if chunks is not None:
+            # 比较两路检索使用的分块身份和正文，避免缓存命中后无法回溯父文档。
+            cached_chunks = [
+                self.vectorstore.docstore.search(doc_id)
+                for doc_id in self.vectorstore.index_to_docstore_id.values()
+            ]
+            def signature(doc):
+                return (doc.metadata.get("chunk_id"), doc.metadata.get("parent_id"), doc.page_content)
+
+            if (len(cached_chunks) != len(chunks)
+                    or any(not isinstance(doc, Document) for doc in cached_chunks)
+                    or {signature(doc) for doc in cached_chunks} != {signature(doc) for doc in chunks}):
+                self.vectorstore = None
+                return None
         return self.vectorstore
