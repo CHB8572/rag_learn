@@ -101,8 +101,11 @@ class RecipeRAGSystem:
 
         print("✅ 知识库构建完成！")
 
-    def ask_question(self, question: str, stream: bool = False):
+    def ask_with_source(self, question: str, stream: bool = False):
         """回答用户问题"""
+        # 返回结果 answers:llm返回的答案  sources:相关子文档的路径来源
+        result = {}
+
         # 1. 查询路由
         route_type = self.generation_module.query_router(question)
 
@@ -114,24 +117,32 @@ class RecipeRAGSystem:
 
         # 3. 检索相关子块
         relevant_chunks = self.retrieval_module.hybrid_search(rewritten_query, top_k=self.config.top_k)
+        result["sources"] = [doc.metadata["source"] for doc in relevant_chunks]
 
         # 4. 根据路由类型选择回答方式
         if route_type == 'list':
             # 列表查询：返回菜品名称列表
             relevant_docs = self.data_module.get_parent_documents(relevant_chunks)
-            return self.generation_module.generate_list_answer(question, relevant_docs)
+            result["answers"] = self.generation_module.generate_list_answer(question, relevant_docs)
         else:
             # 详细查询：获取完整文档并生成详细回答
             relevant_docs = self.data_module.get_parent_documents(relevant_chunks)
 
             if route_type == "detail":
                 # 详细查询使用分步指导模式
-                return self.generation_module.generate_step_by_step_answer(question, relevant_docs)
+                result["answers"] = self.generation_module.generate_step_by_step_answer(question, relevant_docs)
+
             else:
                 # 一般查询使用基础回答模式
-                return self.generation_module.generate_basic_answer(question, relevant_docs)
+                result["answers"] = self.generation_module.generate_basic_answer(question, relevant_docs)
+        return result
+
+    def ask_question(self, question: str, stream: bool = False):
+        re = self.ask_with_source(question, stream)
+        return re["answers"]
 
     def run_interactive(self):
+
         """运行交互式问答"""
         print("=" * 60)
         print("🍽️  尝尝咸淡RAG系统 - 交互式问答  🍽️")

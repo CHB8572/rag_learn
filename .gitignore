@@ -12,3 +12,9 @@ env/
 
 # 日志文件
 *.log
+
+.env
+.env.*
+
+# 向量数据库索引
+vector_index/

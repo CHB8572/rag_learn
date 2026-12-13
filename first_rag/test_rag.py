@@ -61,11 +61,12 @@ def print_results(title, results):
         print(f"名称：{doc.metadata.get('name')}")
         print(f"分类：{doc.metadata.get('category')}")
         print(f"子文档ID：{doc.metadata.get('chunk_id')}")
-        print(f"内容：{doc.page_content[:150]}")
+        print(f"内容：{doc.page_content}")
+        print(f"原始路径：{doc.metadata.get("source")}")
         print("-" * 50)
 
 
-query = "宫保鸡丁需要准备什么材料"
+query = "酸辣土豆丝切好后，下锅前怎么处理？"
 # 向量检索
 vector_results = retrieval_module.vector_retriever.invoke(query)
 # bm25检索
