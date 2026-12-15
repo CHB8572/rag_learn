@@ -13,8 +13,10 @@ env/
 # 日志文件
 *.log
 
+# 忽略所有路径下的env文件
 .env
-.env.*
 
-# 向量数据库索引
+# 忽略test文件夹
+tests/
+
 vector_index/

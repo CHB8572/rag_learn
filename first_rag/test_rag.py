@@ -62,7 +62,7 @@ def print_results(title, results):
         print(f"分类：{doc.metadata.get('category')}")
         print(f"子文档ID：{doc.metadata.get('chunk_id')}")
         print(f"内容：{doc.page_content}")
-        print(f"原始路径：{doc.metadata.get("source")}")
+        print(f"原始路径：{doc.metadata.get('source')}")
         print("-" * 50)
 
 
