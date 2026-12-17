@@ -20,3 +20,6 @@ env/
 tests/
 
 vector_index/
+
+# Milvus、MinIO 和 etcd 的本地数据
+/second_rag/data/volumes/
