@@ -6,6 +6,29 @@ GraphRetrievalModule.py
 """
 from typing import List
 from neo4j import Driver
+from pydantic import BaseModel, Field
+
+from modules.QueryUnderstandingModule import QueryIntent
+
+
+class RetrievalResult(BaseModel):
+    """统一向量检索和混合检索的返回数据结构"""
+    # 菜谱基础信息
+    recipe_id: str
+    name: str
+    category: str | None = None
+    difficulty: float | None = None
+    description: str | None = None
+
+    # 向量检索信息
+    score: float
+    matched_text: str
+    matched_chunk_type: str
+
+    # 图谱扩展信息
+    ingredients: list[dict] = Field(default_factory=list)
+    steps: list[dict] = Field(default_factory=list)
+
 
 class GraphRetrievalModule:
 
@@ -18,7 +41,7 @@ class GraphRetrievalModule:
         pass
 
     def vector_search(self, query, is_deduplicate: bool = False, chunk_type: str | None = None,
-                      max_difficulty: float | None = None, top_k=5) -> List[dict]:
+                      max_difficulty: float | None = None, top_k=5) -> List[RetrievalResult]:
         # Milvus向量检索
         if top_k <= 0:
             return []
@@ -53,16 +76,16 @@ class GraphRetrievalModule:
         search_results = []
         # 4.遍历result[0],将每条hit转换为字典
         for hit in results[0]:
-            result = {
-                "chunk_id": hit.id,
-                "recipe_id": hit.entity.get("recipe_id"),
-                "chunk_type": hit.entity.get("chunk_type"),
-                "name": hit.entity.get("name"),
-                "category": hit.entity.get("category"),
-                "difficulty": hit.entity.get("difficulty"),
-                "text": hit.entity.get("text"),
-                "score": hit.distance
-            }
+            result = RetrievalResult(
+                recipe_id=hit.entity.get("recipe_id"),
+                name=hit.entity.get("name"),
+                category=hit.entity.get("category"),
+                difficulty=hit.entity.get("difficulty"),
+                score=hit.distance,
+                matched_text=hit.entity.get("text"),
+                matched_chunk_type=hit.entity.get("chunk_type")
+            )
+
             search_results.append(result)
         # 5.先判断是否需要去重，返回经过函数_deduplicate_results函数去重后的查询列表
         if is_deduplicate:
@@ -71,15 +94,15 @@ class GraphRetrievalModule:
             return search_results
 
     @staticmethod
-    def _deduplicate_results(search_results: List[dict], top_k: int) -> List[dict]:
+    def _deduplicate_results(search_results: List[RetrievalResult], top_k: int) -> List[RetrievalResult]:
         # 根据recipe_id去重
         deduplicate_ids = set()
         unique_result = []
 
         for result in search_results:
-            if result["recipe_id"] not in deduplicate_ids:
+            if result.recipe_id not in deduplicate_ids:
                 unique_result.append(result)
-                deduplicate_ids.add(result["recipe_id"])
+                deduplicate_ids.add(result.recipe_id)
                 if len(unique_result) >= top_k:
                     break
 
@@ -126,12 +149,12 @@ class GraphRetrievalModule:
                 recipes.append(recipe)
             return recipes
 
-    def hybrid_search(self, query: str, top_k: int = 5) -> List[dict]:
+    def hybrid_search(self, query: str, max_difficulty: float | None = None, top_k: int = 5) -> List[RetrievalResult]:
         """融合向量检索和图谱检索结果"""
         # 1.调用vector_search获取去重后的候选菜谱
-        vector_results = self.vector_search(query=query, is_deduplicate=True, top_k=top_k)
+        vector_results = self.vector_search(query=query, is_deduplicate=True, max_difficulty=max_difficulty, top_k=top_k)
         # 2.通过列表推导式提取所有recipe_id
-        recipe_ids = [vec["recipe_id"] for vec in vector_results]
+        recipe_ids = [vec.recipe_id for vec in vector_results]
         # 3.通过graph_search批量查询知识图谱
         graph_results = self.graph_search(recipe_ids=recipe_ids)
         # 4.通过字典推导式构建graph_map
@@ -140,17 +163,19 @@ class GraphRetrievalModule:
         hybrid_results = []
         for vector in vector_results:
             # 根据菜谱id获取对应的图谱数据
-            recipe = graph_map.get(vector["recipe_id"])
+            recipe = graph_map.get(vector.recipe_id)
             # 跳过不存在的菜谱
             if recipe is None:
                 continue
-            # 合并相似度分数与图谱数据
-            hybrid_results.append({
-                **recipe,
-                "score": vector["score"],
-                "matched_text": vector["text"],
-                "matched_chunk_type": vector["chunk_type"]
-            })
+            # 6.将图谱信息和向量检索信息封装为统一对象
+            hybrid_results.append(
+                RetrievalResult(
+                    **recipe,
+                    score=vector.score,
+                    matched_text=vector.matched_text,
+                    matched_chunk_type=vector.matched_chunk_type
+                )
+            )
 
         return hybrid_results
 
@@ -169,3 +194,27 @@ class GraphRetrievalModule:
         # 用 and 拼接所有过滤条件
         expr = " and ".join(conditions) if conditions else None
         return expr
+
+    def retrieve(self, intent: QueryIntent) -> List[RetrievalResult]:
+        """根据用户意图自动选择合适的检索策略"""
+
+        # 1.获取用户的意图列表
+        if intent is None:
+            return []
+        # 2.判断是否为多意图列表
+        if len(intent.intents) > 1:
+            return self.hybrid_search(query=intent.search_query, max_difficulty=intent.max_difficulty, top_k=intent.top_k)
+        # 3.判断是否为食材查询
+        if "ingredients" in intent.intents:
+            return self.vector_search(query=intent.search_query, chunk_type="ingredients", max_difficulty=intent.max_difficulty, top_k=intent.top_k)
+        # 4. 判断是否为步骤查询
+        if "steps" in intent.intents:
+            return self.vector_search(query=intent.search_query, chunk_type="steps",
+                                      max_difficulty=intent.max_difficulty, top_k=intent.top_k)
+        # 5. 判断是否为菜谱推荐
+        if "recommendation" in intent.intents:
+            return self.hybrid_search(query=intent.search_query, max_difficulty=intent.max_difficulty, top_k=intent.top_k)
+        # 6. 其他情况使用混合检索
+
+        return self.hybrid_search(query=intent.search_query, max_difficulty=intent.max_difficulty, top_k=intent.top_k)
+
