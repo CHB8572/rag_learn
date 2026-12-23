@@ -4,7 +4,6 @@ ContextBuilderModule.py
 作者：chb
 创建时间：2026/12/21
 """
-from typing import List
 
 from modules.GraphRetrievalModule import RetrievalResult
 from modules.QueryUnderstandingModule import QueryIntent
@@ -23,8 +22,6 @@ class ContextBuilderModule:
 
         for result in results:
             sections = []  # 保存当前一道菜的各部分信息
-            if "recommendation" in intent.intents:
-                sections.append(self._format_overview(result))
 
             if "ingredients" in intent.intents:
                 sections.append(self._format_ingredients(result))
@@ -32,9 +29,13 @@ class ContextBuilderModule:
             if "steps" in intent.intents:
                 sections.append(self._format_steps(result))
 
-            if "general" in intent.intents:
+            if "general" in intent.intents or "recommendation" in intent.intents:
                 sections.append(self._format_overview(result))
-            sections = [section for section in sections if section.strip()]
+            # 去掉字符的首尾空白字符，包括换行符，空格 制表符
+            sections = [section.strip() for section in sections if section.strip()]
+            if not sections:
+                continue
+            sections.insert(0, f"菜名：{result.name}")
             recipe_context = "\n".join(sections)
             contexts.append(recipe_context)
         return "\n\n".join(contexts)
@@ -47,7 +48,7 @@ class ContextBuilderModule:
         if not result.ingredients:
             if result.matched_chunk_type == "ingredients":
                 # 因为matched_text保存的是它的源文本，所以不需要格式化 直接发给llm就行
-                return result.matched_text
+                return result.matched_text.removeprefix(f"菜名：{result.name}").strip()
             return ""
         # 2.创建保存每行文本的列表
         lines = ["食材："]
@@ -70,9 +71,10 @@ class ContextBuilderModule:
     def _format_steps(result: RetrievalResult) -> str:
         """格式化烹饪步骤。"""
 
+        # 如果不存在格式化文本，就返回原文，并且删去菜名和空白字符
         if not result.steps:
             if result.matched_chunk_type == "steps":
-                return result.matched_text
+                return result.matched_text.removeprefix(f"菜名：{result.name}").strip()
             return ""
 
         lines = ["制作步骤："]
@@ -83,7 +85,7 @@ class ContextBuilderModule:
     @staticmethod
     def _format_overview(result: RetrievalResult) -> str:
         """根据菜谱基础属性构建概述信息。"""
-        lines = [f"菜名：{result.name}"]
+        lines = []
 
         if result.category:
             lines.append(f"分类：{result.category}")

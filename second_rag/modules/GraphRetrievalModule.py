@@ -7,7 +7,7 @@ GraphRetrievalModule.py
 from typing import List
 from neo4j import Driver
 from pydantic import BaseModel, Field
-
+from modules.GraphIndexConstructionModule import GraphIndexConstructionModule
 from modules.QueryUnderstandingModule import QueryIntent
 
 
@@ -21,9 +21,9 @@ class RetrievalResult(BaseModel):
     description: str | None = None
 
     # 向量检索信息
-    score: float
-    matched_text: str
-    matched_chunk_type: str
+    score: float | None = None
+    matched_text: str | None = None
+    matched_chunk_type: str | None = None
 
     # 图谱扩展信息
     ingredients: list[dict] = Field(default_factory=list)
@@ -32,12 +32,14 @@ class RetrievalResult(BaseModel):
 
 class GraphRetrievalModule:
 
-    def __init__(self, embeddings, collection, driver: Driver, database: str = "neo4j"):
+    def __init__(self, driver: Driver, score_threshold: float | None = None,
+                 database: str = "neo4j"):
         # 初始化模型和数据库连接
-        self.embeddings = embeddings
-        self.collection = collection
         self.driver = driver
+        self.score_threshold = score_threshold
         self.database = database
+        # 延迟初始化向量检索资源
+        self.index_construction = None   # collection和embedding都在self.index_construction里
         pass
 
     def vector_search(self, query, is_deduplicate: bool = False, chunk_type: str | None = None,
@@ -45,16 +47,18 @@ class GraphRetrievalModule:
         # Milvus向量检索
         if top_k <= 0:
             return []
-        # 1.将用户问题转化为向量
-        query_vector = self.embeddings.embed_query(query)
+        # 确保向量检索资源已经初始化
+        self._ensure_vector_ready()
 
+        # 1.将用户问题转化为向量
+        query_vector = self.index_construction.embeddings.embed_query(query)
         # 2.定义检索参数
         # 根据用户传入的筛选条件
         expr = self._build_filter_expr(chunk_type, max_difficulty)
 
         # 当需要去重为true且chunk_type为空的话 才超额召回
         fetch_k = top_k * 3 if is_deduplicate and chunk_type is None else top_k
-        results = self.collection.search(
+        results = self.index_construction.collection.search(
             data=[query_vector],
             anns_field="embedding",
             param={
@@ -76,6 +80,12 @@ class GraphRetrievalModule:
         search_results = []
         # 4.遍历result[0],将每条hit转换为字典
         for hit in results[0]:
+            # 4.1 判断是否开启相似度阈值过滤
+            if self.score_threshold:
+                # 判断当前相似度低于阈值 跳过这个结果
+                if hit.distance < self.score_threshold:
+                    continue
+
             result = RetrievalResult(
                 recipe_id=hit.entity.get("recipe_id"),
                 name=hit.entity.get("name"),
@@ -108,15 +118,24 @@ class GraphRetrievalModule:
 
         return unique_result
 
-    def graph_search(self, recipe_ids: List[str]) -> List[dict]:
+    def graph_search(self, recipe_ids: List[str] | None = None, recipe_name: str | None = None) -> List[dict]:
         """根据菜谱id进行图谱扩展查询"""
-        # 1.判断recipe_ids是否为空
-        if len(recipe_ids) <= 0:
+        # 1.判断recipe_ids和recipe_name是否都为空
+
+        # where_clause 保存查询条件
+        # params保存查询参数
+        if recipe_name:  # 1.判断是否传入菜名
+            where_clause = "r.name = $recipe_name"
+            params = {"recipe_name": recipe_name}
+        elif recipe_ids:  # 2.判断是否传入菜谱列表
+            where_clause = "r.nodeId IN $recipe_ids"
+            params = {"recipe_ids": recipe_ids}
+        else:  # 3.没有有效查询条件
             return []
 
-        query = """
+        query = f"""
         MATCH (r:Recipe)
-        WHERE r.nodeId IN $recipe_ids
+        WHERE {where_clause}
 
         RETURN
             r.nodeId AS recipe_id,
@@ -126,33 +145,35 @@ class GraphRetrievalModule:
             r.description AS description,
 
             [(r)-[rel:REQUIRES]->(i:Ingredient) |
-                {
+                {{
                     name: i.name,
                     amount: rel.amount,
                     unit: rel.unit
-                }
+                }}
             ] AS ingredients,
 
             [(r)-[rel:CONTAINS_STEP]->(s:CookingStep) |
-                {
+                {{
                     number: coalesce(rel.stepOrder, s.stepNumber),
                     text: coalesce(s.description, s.name)
-                }
+                }}
             ] AS steps
         """
         with self.driver.session(database=self.database) as session:
             recipes = []
-            results = session.run(query, recipe_ids=recipe_ids)
+            results = session.run(query, **params)
             for record in results:
                 recipe = record.data()
-                recipe["steps"] = sorted(recipe["steps"], key=lambda s: (s["number"] is None, s["number"]))
+                recipe["steps"] = sorted(recipe["steps"],
+                                         key=lambda s: (s["number"] is None, s["number"]))  # 对知识图谱得到的步骤进行排序
                 recipes.append(recipe)
             return recipes
 
     def hybrid_search(self, query: str, max_difficulty: float | None = None, top_k: int = 5) -> List[RetrievalResult]:
         """融合向量检索和图谱检索结果"""
         # 1.调用vector_search获取去重后的候选菜谱
-        vector_results = self.vector_search(query=query, is_deduplicate=True, max_difficulty=max_difficulty, top_k=top_k)
+        vector_results = self.vector_search(query=query, is_deduplicate=True, max_difficulty=max_difficulty,
+                                            top_k=top_k)
         # 2.通过列表推导式提取所有recipe_id
         recipe_ids = [vec.recipe_id for vec in vector_results]
         # 3.通过graph_search批量查询知识图谱
@@ -201,20 +222,43 @@ class GraphRetrievalModule:
         # 1.获取用户的意图列表
         if intent is None:
             return []
+
+        # 如果用户指定了菜名，优先进行图谱精确查询
+        if intent.recipe_name:
+            graph_results = self.graph_search(recipe_name=intent.recipe_name)
+            return [RetrievalResult(**graph_result) for graph_result in graph_results]
+
         # 2.判断是否为多意图列表
         if len(intent.intents) > 1:
-            return self.hybrid_search(query=intent.search_query, max_difficulty=intent.max_difficulty, top_k=intent.top_k)
+            return self.hybrid_search(query=intent.search_query, max_difficulty=intent.max_difficulty,
+                                      top_k=intent.top_k)
         # 3.判断是否为食材查询
         if "ingredients" in intent.intents:
-            return self.vector_search(query=intent.search_query, chunk_type="ingredients", max_difficulty=intent.max_difficulty, top_k=intent.top_k)
+            return self.vector_search(query=intent.search_query, chunk_type="ingredients",
+                                      max_difficulty=intent.max_difficulty, top_k=intent.top_k)
         # 4. 判断是否为步骤查询
         if "steps" in intent.intents:
             return self.vector_search(query=intent.search_query, chunk_type="steps",
                                       max_difficulty=intent.max_difficulty, top_k=intent.top_k)
         # 5. 判断是否为菜谱推荐
         if "recommendation" in intent.intents:
-            return self.hybrid_search(query=intent.search_query, max_difficulty=intent.max_difficulty, top_k=intent.top_k)
+            return self.hybrid_search(query=intent.search_query, max_difficulty=intent.max_difficulty,
+                                      top_k=intent.top_k)
         # 6. 其他情况使用混合检索
 
         return self.hybrid_search(query=intent.search_query, max_difficulty=intent.max_difficulty, top_k=intent.top_k)
+
+    def _ensure_vector_ready(self):
+        """确保向量检索所需的资源已经初始化"""
+
+        # 1.判断是否已经初始化
+        if self.index_construction is None:
+            # 2.创建GraphIndexConstructionModule对象
+            index_construction = GraphIndexConstructionModule()
+            # 3. 加载 Milvus 集合
+            index_construction.collection.load()
+            # 4.赋值给self
+            self.index_construction = index_construction
+
+
 
