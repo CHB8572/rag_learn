@@ -1,6 +1,6 @@
 """
 GraphIndexConstructionModule.py
-功能描述：加载本地向量模型，为菜谱子文档构建索引。
+功能描述：加载本地向量模型，分别构建菜谱内容索引和名称索引。
 作者：chb
 创建时间：2026/12/16
 """
@@ -20,7 +20,7 @@ from pymilvus import (
     Collection
 )
 
-# 从当前文件定位仓库根目录，避免启动目录变化导致模型路径失效。
+# 模型目录位于当前模块同级的 models 下，使用文件路径避免依赖启动目录。
 MODEL_PATH = Path(__file__).resolve().parents[0] / "models/bge-small-zh-v1.5"
 
 
@@ -98,7 +98,7 @@ class GraphIndexConstructionModule:
         return self.embeddings.embed_documents(texts)
 
     def build_index(self, documents):
-        # 将数据写入Milvus并构建索引
+        """按分块主键写入内容向量，创建缺失的索引并加载集合。"""
         if not documents:
             print("没有需要构建索引的文档")
             return
@@ -119,7 +119,6 @@ class GraphIndexConstructionModule:
             "index_type": "FLAT",  # 索引算法
             "metric_type": "COSINE",  # 相似度计算方式
             "params": {
-                # "nlist" :16   # 聚类的数量
             }
         }
         if not self.collection.has_index():
@@ -137,7 +136,7 @@ class GraphIndexConstructionModule:
         """将文档，元数据和向量组装为Milvus实体"""
         entities = []
         for doc, vector in zip(documents, vectors, strict=True):
-            # 取出文档的元数据
+            # 严格按输入顺序配对，文档与向量数量不一致时由 strict=True 报错。
             entity = {
                 **doc.metadata,
                 "embedding": vector,
@@ -175,7 +174,7 @@ class GraphIndexConstructionModule:
     @staticmethod
     def _generate_name_id(recipe_id: str, matched_name: str) -> str:
         """根据菜谱ID和名称生成稳定的向量记录主键。"""
-        # 1. 拼接菜谱ID和名称
+        # 1. 将菜谱 ID 与命中名称共同作为主键来源，区分不同菜谱的同名记录。
         text = f"{recipe_id}: {matched_name.strip()}"
 
         # 2. 将字符串转换为UTF-8字节数据
@@ -225,7 +224,7 @@ class GraphIndexConstructionModule:
         embeddings = self._generate_name_embeddings(records)
         # 3. 调用_prepare_name_entities构建实体
         entities = self._prepare_name_entities(records, embeddings)
-        # 4. 将实体批量写入名称集合
+        # 4. 按主键新增或更新名称向量。已从图谱删除的别名不会被本次 upsert 清除。
         result = self.name_collection.upsert(entities)
         # 5. 持久化数据
         self.name_collection.flush()   # 将已写入的数据进行持久化，并封闭当前的数据段
@@ -235,7 +234,6 @@ class GraphIndexConstructionModule:
             "index_type": "FLAT",
             "metric_type": "COSINE",  # 相似度计算方式
             "params": {
-                # "nlist" :16   # 聚类的数量
             }
         }
         if not self.name_collection.has_index():

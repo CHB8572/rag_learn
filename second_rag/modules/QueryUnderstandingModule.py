@@ -1,6 +1,6 @@
 """
-QueryRetrievalModule.py
-功能描述：用户意图识别与实体构建
+QueryUnderstandingModule.py
+功能描述：结合会话历史提取查询意图、改写检索文本并判断是否需要追问。
 作者：chb
 创建时间：2026/12/21
 """
@@ -74,7 +74,7 @@ class QueryUnderstandingModule:
         )
 
     def understand_query(self, query: str, history: List[BaseMessage] | None = None) -> QueryIntent:
-        """将自然语言转换为结构化查询对象 识别用户意图 识别失败时降级为普通向量检索"""
+        """构建结构化查询。捕获指定的解析和服务异常后，用原问题构建通用查询。"""
         if not query.strip():
             raise ValueError("用户问题不能为空")
 
@@ -129,9 +129,9 @@ class QueryUnderstandingModule:
            
         """
 
-        # 3.构建SystemMessage和HumanMessage
+        # 先给出系统规则，再按时间顺序加入对话，最后放本轮问题。
         messages = [SystemMessage(content=system_prompt)]
-        # 如果存在历史消息，就把历史消息添加到表中
+        # 展开历史列表，保留每条消息原有的用户或助手角色。
         if history:
             messages.extend(history)
         # 添加当前用户问题
@@ -160,7 +160,7 @@ class QueryUnderstandingModule:
 
     @staticmethod
     def _fallback_intent(query: str) -> QueryIntent:
-        """构建默认查询意图"""
+        """保留原问题，使用 general 意图且不指定菜名，交由检索模块走混合检索。"""
         return QueryIntent(
             intents=["general"],
             max_difficulty=None,

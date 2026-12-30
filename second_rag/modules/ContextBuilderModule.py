@@ -1,6 +1,6 @@
 """
 ContextBuilderModule.py
-功能描述：上下文构建与压缩
+功能描述：按查询意图选择并格式化菜谱资料。
 作者：chb
 创建时间：2026/12/21
 """
@@ -17,7 +17,7 @@ class ContextBuilderModule:
         intent: QueryIntent,
         results: list[RetrievalResult]
     ) -> str:
-        """统一的上下文构建入口。"""
+        """按检索顺序拼接菜谱。多意图可同时选取食材、步骤和概述。"""
         contexts = []  # 保存所有菜谱的上下文
 
         for result in results:
@@ -31,7 +31,7 @@ class ContextBuilderModule:
 
             if "general" in intent.intents or "recommendation" in intent.intents:
                 sections.append(self._format_overview(result))
-            # 去掉字符的首尾空白字符，包括换行符，空格 制表符
+            # 先过滤空段落，再添加菜名，避免仅有标题的菜谱被当作有效资料。
             sections = [section.strip() for section in sections if section.strip()]
             if not sections:
                 continue
@@ -47,7 +47,7 @@ class ContextBuilderModule:
         # 1.判断是否存在结构化食材数据
         if not result.ingredients:
             if result.matched_chunk_type == "ingredients":
-                # 因为matched_text保存的是它的源文本，所以不需要格式化 直接发给llm就行
+                # 仅命中食材文本块时复用原文，去掉由外层统一添加的菜名。
                 return result.matched_text.removeprefix(f"菜名：{result.name}").strip()
             return ""
         # 2.创建保存每行文本的列表
@@ -71,7 +71,7 @@ class ContextBuilderModule:
     def _format_steps(result: RetrievalResult) -> str:
         """格式化烹饪步骤。"""
 
-        # 如果不存在格式化文本，就返回原文，并且删去菜名和空白字符
+        # 缺少图谱步骤时，仅允许使用命中的步骤分块，避免把其他分块当作做法。
         if not result.steps:
             if result.matched_chunk_type == "steps":
                 return result.matched_text.removeprefix(f"菜名：{result.name}").strip()

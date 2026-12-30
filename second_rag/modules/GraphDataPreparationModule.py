@@ -1,6 +1,6 @@
 """
 GraphDataPreparationModule.py
-功能描述：从 Neo4j 读取菜谱，按概述、食材和步骤生成子文档。
+功能描述：从 Neo4j 准备菜谱内容分块和名称索引所需的记录。
 作者：chb
 创建时间：2026/12/15
 """
@@ -97,7 +97,7 @@ class GraphDataPreparationModule:
         return [overview_doc, ingredients_doc, steps_doc]
 
     def load_recipe_name(self) -> List[dict]:
-        """从知识图谱里提取所有的名称和别名并展开"""
+        """将每道菜的标准名和别名展开为多条记录，保留标准名供展示。"""
         run_sql = """
         MATCH (r:Recipe)
         WHERE r.nodeId <> '200000000'
@@ -110,6 +110,7 @@ class GraphDataPreparationModule:
                 name = record["name"]
                 aliases = record["aliases"] or []
                 names = [name] + aliases
+                # 仅在当前菜谱内按原顺序去重，同名的不同菜谱仍需保留各自的 ID。
                 names = list(dict.fromkeys(names))
                 for matched_name in names:
                     alias_names.append({

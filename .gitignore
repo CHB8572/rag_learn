@@ -26,3 +26,6 @@ vector_index/
 
 # 忽略所有路径下的models
 models/
+
+/AGENTS.md
+/LEARNING_PROGRESS.md

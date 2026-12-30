@@ -1,6 +1,6 @@
 """
 GenerationModule.py
-功能描述：Prompt构建与大模型生成
+功能描述：结合历史理解追问，依据本轮检索资料生成菜谱回答。
 作者：chb
 创建时间：2026/12/21
 """
@@ -15,7 +15,7 @@ class GenerationModule:
 
     def generate(self, query: str, context: str, history: List[BaseMessage] | None = None) -> str:
         """根据用户的问题和检索上下文生成回答"""
-        # 1. 判断上下文是否为空
+        # 1. 即使检索有结果，按意图筛选后也可能没有可用资料，此时不调用模型。
         if not context.strip():
             return "抱歉，暂时没有检索到相关的菜谱信息。"
         # 2. 构建系统提示词
@@ -47,7 +47,7 @@ class GenerationModule:
         # 3.1 添加系统提示词
         messages = [SystemMessage(content=system_prompt)]
 
-        # 3.2 添加历史对话消息
+        # 3.2 保留历史角色和顺序，历史用于理解指代和偏好，菜谱事实以本轮资料为准。
         if history is not None:
             messages.extend(history)
         # 3.3 添加本轮用户问题和检索上下文

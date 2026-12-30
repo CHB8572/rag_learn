@@ -150,7 +150,7 @@ class GraphRetrievalModule:
 
     def __init__(self, driver: Driver, score_threshold: float | None = None,
                  database: str = "neo4j"):
-        # 初始化模型和数据库连接
+        # 复用调用方传入的 Neo4j 驱动，精确查询命中时无需初始化向量资源。
         self.driver = driver
         self.score_threshold = score_threshold
         self.database = database
@@ -161,7 +161,7 @@ class GraphRetrievalModule:
     def vector_search(self, query, is_deduplicate: bool = False, chunk_type: str | None = None,
                       max_difficulty: float | None = None, top_k=5, apply_threshold: bool = True) -> List[
         RetrievalResult]:
-        # Milvus向量检索
+        """检索菜谱内容分块，可按类型和难度筛选，并按需合并同一道菜的命中。"""
         if top_k <= 0:
             return []
         # 确保向量检索资源已经初始化
@@ -173,7 +173,7 @@ class GraphRetrievalModule:
         # 根据用户传入的筛选条件
         expr = self._build_filter_expr(chunk_type, max_difficulty)
 
-        # 当需要去重为true且chunk_type为空的话 才超额召回
+        # 跨分块检索时，同一道菜可能多次命中。需要去重时先取三倍结果，降低候选不足的概率。
         fetch_k = top_k * 3 if is_deduplicate and chunk_type is None else top_k
         results = self.index_construction.collection.search(
             data=[query_vector],
@@ -195,7 +195,7 @@ class GraphRetrievalModule:
         )
         # 3.创建空列表保存检索结果
         search_results = []
-        # 4.遍历result[0],将每条hit转换为字典
+        # 4. 本次只传入一个查询向量，遍历第一组命中并构造 RetrievalResult。
         for hit in results[0]:
             # 4.1 判断是否开启相似度阈值过滤
             if self.score_threshold and apply_threshold:
@@ -214,7 +214,7 @@ class GraphRetrievalModule:
             )
 
             search_results.append(result)
-        # 5.先判断是否需要去重，返回经过函数_deduplicate_results函数去重后的查询列表
+        # 5. 按需保留每道菜排名最高的命中。
         if is_deduplicate:
             return self._deduplicate_results(search_results, top_k)
         else:
@@ -222,7 +222,7 @@ class GraphRetrievalModule:
 
     @staticmethod
     def _deduplicate_results(search_results: List[RetrievalResult], top_k: int) -> List[RetrievalResult]:
-        # 根据recipe_id去重
+        """按输入排名保留每个菜谱 ID 的首次命中，最多返回 top_k 道菜。"""
         deduplicate_ids = set()
         unique_result = []
 
@@ -236,11 +236,8 @@ class GraphRetrievalModule:
         return unique_result
 
     def graph_search(self, recipe_ids: List[str] | None = None, recipe_name: str | None = None) -> List[dict]:
-        """根据菜谱id进行图谱扩展查询"""
-        # 1.判断recipe_ids和recipe_name是否都为空
-
-        # where_clause 保存查询条件
-        # params保存查询参数
+        """按标准名、别名或一组菜谱 ID 查询图谱，返回食材和排序后的步骤。"""
+        # 同时提供名称和 ID 时优先按名称查询。两者都为空时不执行全图查询。
         if recipe_name:  # 1.判断是否传入菜名
             where_clause = "r.name = $recipe_name OR $recipe_name IN coalesce(r.aliases,[])"
             params = {"recipe_name": recipe_name}
@@ -286,7 +283,7 @@ class GraphRetrievalModule:
             return recipes
 
     def hybrid_search(self, query: str, max_difficulty: float | None = None, top_k: int = 5) -> List[RetrievalResult]:
-        """融合向量检索和图谱检索结果"""
+        """用向量检索确定候选和排名，再按 ID 从图谱补全菜谱详情。"""
         # 1.调用vector_search获取去重后的候选菜谱
         vector_results = self.vector_search(query=query, is_deduplicate=True, max_difficulty=max_difficulty,
                                             top_k=top_k)
@@ -301,7 +298,7 @@ class GraphRetrievalModule:
         for vector in vector_results:
             # 根据菜谱id获取对应的图谱数据
             recipe = graph_map.get(vector.recipe_id)
-            # 跳过不存在的菜谱
+            # 向量记录可能尚未与图谱同步，跳过无法回查的候选。
             if recipe is None:
                 continue
             # 6.将图谱信息和向量检索信息封装为统一对象
@@ -333,13 +330,13 @@ class GraphRetrievalModule:
         return expr
 
     def retrieve(self, intent: QueryIntent) -> RetrievalResponse:
-        """根据用户意图自动选择合适的检索策略"""
+        """优先定位明确菜名，否则按意图检索内容。返回成功、待澄清或未命中状态。"""
 
-        # 1.获取用户的意图列表
+        # 没有查询意图时直接返回，避免访问检索服务。
         if intent is None:
             return RetrievalResponse(status="not_found")
 
-        # 如果用户指定了菜名，优先进行图谱精确查询,如果图谱检索失败 则用别名检索
+        # 明确菜名时只走名称匹配路径，防止用其他菜谱的相似内容回答。
         if intent.recipe_name:
             # 1. 优先使用标准菜名和别名进行图谱精确查询
             graph_results = self.graph_search(
@@ -356,40 +353,50 @@ class GraphRetrievalModule:
                             recipe_ids=[recipe_id]
                         )
                 elif name_matched_results.status == "ambiguous":
-                    recipe_ids = [result.recipe_id for result in name_matched_results.candidates]
-                    graph_results = self.graph_search(recipe_ids)
-                    ambiguous_candidates = [RetrievalResult(**graph_result)for graph_result in graph_results]
-                    return RetrievalResponse(status="ambiguous", candidates=ambiguous_candidates)
+                    # 用户尚未确定具体菜谱，直接返回名称候选
+                    return RetrievalResponse(status="ambiguous", candidates=name_matched_results.candidates)
 
                 else:
                     return RetrievalResponse(status="not_found")
-            # 4. 统一转换为检索结果对象
+            # 名称向量命中后，图谱回查仍可能为空。只有非空资料可以标记为 success。
             results = [RetrievalResult(**graph_result)for graph_result in graph_results]
+            if not results:
+                return RetrievalResponse(status="not_found")
             return RetrievalResponse(status="success", results=results)
 
-        # 2.判断是否为多意图列表
+        # 多个意图可能跨越食材和步骤分块，用混合检索补全同一道菜的信息。
         if len(intent.intents) > 1:
             results = self.hybrid_search(query=intent.search_query, max_difficulty=intent.max_difficulty,
                                       top_k=intent.top_k)
+            if not results:
+                return RetrievalResponse(status="not_found")
             return RetrievalResponse(status="success", results=results)
         # 3.判断是否为食材查询
         if "ingredients" in intent.intents:
             results = self.vector_search(query=intent.search_query, chunk_type="ingredients",
                                       max_difficulty=intent.max_difficulty, top_k=intent.top_k)
+            if not results:
+                return RetrievalResponse(status="not_found")
             return RetrievalResponse(status="success", results=results)
         # 4. 判断是否为步骤查询
         if "steps" in intent.intents:
             results = self.vector_search(query=intent.search_query, chunk_type="steps",
                                       max_difficulty=intent.max_difficulty, top_k=intent.top_k)
+            if not results:
+                return RetrievalResponse(status="not_found")
             return RetrievalResponse(status="success", results=results)
         # 5. 判断是否为菜谱推荐
         if "recommendation" in intent.intents:
             results = self.hybrid_search(query=intent.search_query, max_difficulty=intent.max_difficulty,
                                       top_k=intent.top_k)
+            if not results:
+                return RetrievalResponse(status="not_found")
             return RetrievalResponse(status="success", results=results)
         # 6. 其他情况使用混合检索
 
         results = self.hybrid_search(query=intent.search_query, max_difficulty=intent.max_difficulty, top_k=intent.top_k)
+        if not results:
+            return RetrievalResponse(status="not_found")
         return RetrievalResponse(status="success", results=results)
 
     def _ensure_vector_ready(self):
@@ -406,7 +413,7 @@ class GraphRetrievalModule:
             self.index_construction = index_construction
 
     def _resolve_recipe_name(self, recipe_name: str, min_score: float = 0.70, min_margin: float = 0.05) -> NameMatchResult:
-        """通过向量检索寻找可信的候选菜谱ID。"""
+        """在最多五道不同菜谱中判断是否能唯一匹配，无法区分时返回候选供用户选择。"""
         if not recipe_name:
             return NameMatchResult(status="not_found")
 
@@ -420,17 +427,18 @@ class GraphRetrievalModule:
         if top1.score < min_score:
             return NameMatchResult(status="not_found")
 
-        # 判断向量检索结果中相似度分数相近的候选
-        # 第一名已经通过最低相似度校验
+        # min_score 只约束第一名。其他候选始终与第一名比较，避免相邻分差逐步累积。
         candidates = [top1]
         # 从第二名开始遍历，避免重复添加第一名
         for result in vector_results[1:]:
             margin = top1.score - result.score
+            # 分差必须严格小于阈值。将浮点误差范围内的相等值视为达到边界。
             if margin <= min_margin and not math.isclose(
                 margin, min_margin, abs_tol=1e-7
             ):
                 candidates.append(result)
             else:
+                # 已按相似度降序排列，后续候选的分差只会更大或相等。
                 break
         if len(candidates) >= 2:
             return NameMatchResult(status="ambiguous", candidates=candidates)
@@ -479,6 +487,8 @@ class GraphRetrievalModule:
                 search_results.append(result)
             deduplicated_results = self._deduplicate_results(search_results, top_k)
 
+            # 同一菜谱的多个别名会占用召回名额。去重后若仍不足，扩大查询范围，
+            # 直到取够、达到上限，或本次返回数小于请求量（已无更多命中）。
             if len(deduplicated_results) >= top_k \
                     or fetch_k >= max_fetch_k \
                     or len(search_results) < fetch_k:

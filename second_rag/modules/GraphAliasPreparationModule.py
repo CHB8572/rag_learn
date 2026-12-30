@@ -1,6 +1,6 @@
 """
 GraphAliasPreparationModule.py
-功能描述：
+功能描述：解析 Neo4j 中的 synonyms，按菜谱 ID 批量覆盖 aliases 属性。
 作者：chb
 创建时间：2026/12/24
 """
@@ -35,7 +35,7 @@ class GraphAliasPreparationModule:
                 if not isinstance(data, dict):
                     continue  # 跳过不是字典的元素
 
-                # 先清洗再判断 可以避免append到空白字符串
+                # 只保留非空字符串，按首次出现的顺序去重。
                 term = data.get("term")
                 if not isinstance(term, str):
                     continue
@@ -67,7 +67,6 @@ class GraphAliasPreparationModule:
             for result in results:
                 data = result.data()
                 synonyms.append(data)
-                # 4. 将查询结果转换为字典列表并返回
             return synonyms
 
     def _prepare_aliases(self) -> List[dict]:
@@ -83,7 +82,7 @@ class GraphAliasPreparationModule:
             recipe_id = item.get("recipe_id")
             # 3.2 调用_parse_synonyms清洗别名
             alias = self._parse_synonyms(item.get("synonyms"))
-            # 3.3 构建字典并添加到列表
+            # 3.3 解析失败也会生成空列表，写回时会清空该节点原有的 aliases。
             alias_dicts = {
                 "recipe_id": recipe_id,
                 "aliases": alias
@@ -129,5 +128,5 @@ class GraphAliasPreparationModule:
             )
         else:
             print(f"菜谱别名更新完成，共匹配{update_count}条数据。")
-        # 6. 返回实际匹配数量
+        # 5. 返回实际匹配数量
         return update_count

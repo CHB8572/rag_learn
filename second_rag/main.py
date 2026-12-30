@@ -1,6 +1,6 @@
 """
 main.py
-功能描述：预览一份从知识图谱生成的菜谱文档。
+功能描述：菜谱多轮问答入口，处理会话命令、两阶段澄清、检索和回答生成。
 作者：chb
 创建时间：2026/12/15
 """
@@ -35,18 +35,19 @@ llm = ChatDeepSeek(
 
 
 def main():
+    """在一次命令行会话中复用模型、检索器和会话记忆。"""
     auth = (os.environ["NEO4J_USER"], os.environ["NEO4J_PASSWORD"])
 
-    # 初始化模型问题理解模块
+    # 查询理解和答案生成共用同一个模型，各自组装提示词。
     query_understanding = QueryUnderstandingModule(llm=llm)
 
-    # 创建ContextBuilder对象
+    # 按意图选取菜谱资料，避免把所有字段都发给模型。
     context_builder = ContextBuilderModule()
 
-    # 创建GenerateModule对象
+    # 生成模块只接收本轮检索资料及必要的对话历史。
     generation = GenerationModule(llm)
 
-    # 构建ConversationMemoryModule对象
+    # 在循环外创建记忆实例，避免每次输入都丢失上一轮对话。
     conversation_memory = ConversationMemoryModule()
 
     with GraphDatabase.driver(os.environ["NEO4J_URI"], auth=auth) as driver:
@@ -59,27 +60,24 @@ def main():
         while True:
 
             try:
-                # 问答流程
-                # 4. 获取用户输入和历史对话记忆
+                # 先处理本地命令，避免将 exit 和 clear 当作用户问题写入历史。
                 query = input("请输入问题：").strip()
 
-                # 5. 判断是否退出
                 if query.lower() == "exit":
                     break
-                # 5.1 判断是否清空历史记忆
                 if query.lower() == "clear":
                     conversation_memory.clear()
                     print("历史记忆已清空")
                     continue
 
-                # 6. 判断输入是否为空
                 if not query:
                     print("问题不能为空，请重新输入")
                     continue
+                # 查询理解和生成共用同一份历史，当前问题由两个模块分别追加。
                 history = conversation_memory.get_history()
-                # 7. 意图识别
+                # 理解本轮意图，结合历史补全指代和省略的菜名。
                 query_intent = query_understanding.understand_query(query, history)
-                # 7.1 判断是否需要向用户追问
+                # 检索前澄清：问题本身有歧义时，保存追问并跳过本轮检索。
                 if query_intent.clarification_question:
                     # 输出澄清问题
                     print(f"请输入：{query_intent.clarification_question}")
@@ -88,8 +86,7 @@ def main():
                     # 跳过本轮剩余流程，等待用户下一次输入
                     continue
 
-                # 8. 检索菜谱
-                # 根据用户意图选择对应的检索策略
+                # 检索响应区分可用于回答的资料、待选择的候选和无匹配结果。
                 retrieval_response = retrieval.retrieve(query_intent)
                 if retrieval_response.status == "success":
                     results = retrieval_response.results
@@ -102,16 +99,16 @@ def main():
                             f"分块类型：{result.matched_chunk_type}"
                         )
 
-                    # 9. 构建上下文
+                    # 只有成功分支才把 results 交给上下文构建模块。
                     context = context_builder.build_context(query_intent, results)
                     print(f"构建的上下文是{context}")
-                    # 10. 生成并输出回答并记录到历史记录里
+                    # 生成成功后再保存完整问答，调用抛出异常时不会写入半轮消息。
 
                     llm_results = generation.generate(query, context, history)
                     conversation_memory.add_turn(query, llm_results)
                     print(f"大模型的回答是：{llm_results}")
                 elif retrieval_response.status == "ambiguous":
-                    # 获取名称匹配产生的候选菜谱
+                    # 检索后澄清：按名称匹配顺序从 1 编号，让用户可以回答“第二道”。
                     candidates = retrieval_response.candidates
 
                     candidate_context = "\n".join(
@@ -123,10 +120,11 @@ def main():
                         f"{candidate_context}"
                     )
                     print(clarification_question)
+                    # 把编号和菜名一起保存，下一轮由查询理解模块解析选择并恢复原问题的意图。
                     conversation_memory.add_turn(query, clarification_question)
 
                 elif retrieval_response.status == "not_found":
-                    # 未检索到可靠菜谱时，直接返回提示，避免无意义的大模型调用
+                    # 未命中时直接提示，跳过答案生成调用。
                     answer = "抱歉，暂时没有检索到相关的菜谱信息。"
                     print(answer)
                     # 保留本轮对话，支持用户继续追问
@@ -158,17 +156,6 @@ def main():
             except Exception as e:
                 print(f"发生异常：{e}")
                 print(f"异常类型：{type(e).__name__}")
-
-            # for index, result in enumerate(results, start=1):
-            #     print(f"第{index}个的食谱id是{result.recipe_id}")
-            #     print(f"第{index}个的食谱名称是{result.name}")
-            #     print(f"{result.name}的难度是{result.difficulty}")
-            #     print(f"{result.name}的种类是{result.category}")
-            #     print(f"{result.name}的描述是{result.description}")
-            #     print(f"{result.name}的分数是{result.score}")
-            #     print(f"{result.name}的食材是{result.ingredients}")
-            #     print(f"{result.name}的步骤是{result.steps}")
-            #     print(f"{result.name}的概述是{result.description}")
 
     print("程序已退出")
 
