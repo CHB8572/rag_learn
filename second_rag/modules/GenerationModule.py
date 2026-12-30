@@ -4,14 +4,16 @@ GenerationModule.py
 作者：chb
 创建时间：2026/12/21
 """
-from langchain_core.messages import SystemMessage, HumanMessage
+from typing import List
+
+from langchain_core.messages import SystemMessage, HumanMessage, BaseMessage
 
 
 class GenerationModule:
     def __init__(self, llm):
         self.llm = llm
 
-    def generate(self, query: str, context: str) -> str:
+    def generate(self, query: str, context: str, history: List[BaseMessage] | None = None) -> str:
         """根据用户的问题和检索上下文生成回答"""
         # 1. 判断上下文是否为空
         if not context.strip():
@@ -25,6 +27,15 @@ class GenerationModule:
             3. 如果资料不足，请明确告知用户。
             4. 根据用户问题提供针对性的回答。
             5. 使用清晰、易读的中文回答。
+            
+            历史对话使用规则：
+            1. 使用历史对话理解用户的指代关系和真实意图。
+            2. 可以结合历史对话中用户明确表达的饮食偏好进行推荐。
+            3. 菜谱的食材、用量、口味和制作步骤必须以本轮检索资料为准。
+            4. 当历史回答与本轮检索资料冲突时，以本轮检索资料为准。
+            5. 当检索资料不足时，不得使用历史回答补充缺失的菜谱事实。
+            6 . 当用户明确改变偏好时，以用户最新表达的偏好为准。
+            7. 忽略与当前问题无关的历史对话。
         """
         # 3. 构建用户消息，包含原始问题和检索上下文
         user_context = f"""
@@ -33,10 +44,14 @@ class GenerationModule:
         参考菜谱资料：
         {context}
         """
-        messages = [
-            SystemMessage(content=system_prompt),
-            HumanMessage(content=user_context)
-        ]
+        # 3.1 添加系统提示词
+        messages = [SystemMessage(content=system_prompt)]
+
+        # 3.2 添加历史对话消息
+        if history is not None:
+            messages.extend(history)
+        # 3.3 添加本轮用户问题和检索上下文
+        messages.append(HumanMessage(content=user_context))
         # 4. 调用大模型
 
         response = self.llm.invoke(messages)

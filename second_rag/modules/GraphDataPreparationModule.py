@@ -4,6 +4,7 @@ GraphDataPreparationModule.py
 作者：chb
 创建时间：2026/12/15
 """
+from typing import List
 
 from langchain_core.documents import Document
 from neo4j import Driver
@@ -95,5 +96,27 @@ class GraphDataPreparationModule:
         )
         return [overview_doc, ingredients_doc, steps_doc]
 
+    def load_recipe_name(self) -> List[dict]:
+        """从知识图谱里提取所有的名称和别名并展开"""
+        run_sql = """
+        MATCH (r:Recipe)
+        WHERE r.nodeId <> '200000000'
+        RETURN r.nodeId AS id, r.name AS name, r.aliases AS aliases
+        """
+        alias_names = []
+        with self.driver.session(database=self.database) as session:
+            results = session.run(run_sql)
+            for record in results:
+                name = record["name"]
+                aliases = record["aliases"] or []
+                names = [name] + aliases
+                names = list(dict.fromkeys(names))
+                for matched_name in names:
+                    alias_names.append({
+                        "recipe_id": record["id"],
+                        "name": name,
+                        "matched_name": matched_name
+                    })
+        return alias_names
 
 

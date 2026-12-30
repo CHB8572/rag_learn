@@ -1,33 +1,149 @@
 """
 GraphRetrievalModule.py
-功能描述：
+功能描述：结合知识图谱与向量检索查找菜谱，并处理菜名匹配。
 作者：chb
 创建时间：2026/12/19
 """
-from typing import List
+from typing import List, Literal
+import math
 from neo4j import Driver
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from modules.GraphIndexConstructionModule import GraphIndexConstructionModule
 from modules.QueryUnderstandingModule import QueryIntent
 
 
 class RetrievalResult(BaseModel):
-    """统一向量检索和混合检索的返回数据结构"""
-    # 菜谱基础信息
+    """单条菜谱记录。名称候选和完整检索结果共用此结构。"""
+    # 同一道菜的不同别名共用 recipe_id，按该 ID 去重并回查图谱。
     recipe_id: str
     name: str
     category: str | None = None
     difficulty: float | None = None
     description: str | None = None
 
-    # 向量检索信息
+    # 内容检索记录命中的文本和分块类型，名称检索用 matched_name 记录命中的标准名或别名。
     score: float | None = None
     matched_text: str | None = None
     matched_chunk_type: str | None = None
+    matched_name: str | None = None
 
-    # 图谱扩展信息
+    # 名称候选通常尚未回查图谱，空列表不代表原菜谱没有食材或步骤。
     ingredients: list[dict] = Field(default_factory=list)
     steps: list[dict] = Field(default_factory=list)
+
+
+StatusType = Literal[
+    "matched",
+    "ambiguous",
+    "not_found"
+]
+
+
+class NameMatchResult(BaseModel):
+    """菜谱名称匹配结果"""
+    status: StatusType = Field(
+        min_length=1,
+        description="表示匹配状态"
+    )
+
+    recipe_id: str | None = Field(
+        default=None,
+        description="保存唯一匹配的菜谱ID"
+    )
+
+    candidates: list[RetrievalResult] = Field(
+        default_factory=list,
+        description="保存候选菜谱列表"
+    )
+
+    @model_validator(mode="after")
+    def validate_match_result(self):
+        """校验菜谱名称匹配状态与匹配结果是否一致"""
+        # 1. 唯一匹配成功
+        if self.status == "matched":
+            # 1.1 判断 recipe_id 是否为 None、空字符串或纯空格
+            if not self.recipe_id or not self.recipe_id.strip():
+                raise ValueError("recipe_id不能为空值")
+            # 1.2 判断候选列表是否为空
+            if self.candidates:
+                raise ValueError("候选列表应该为空")
+        # 2. 存在多个候选菜谱
+        elif self.status == "ambiguous":
+            # 2.1 判断 recipe_id 是否为 None
+            if self.recipe_id is not None:
+                raise ValueError("当ambiguous时，应该没有recipe_id")
+            # 检查是否存在无效的菜谱ID
+            if any(not recipe.recipe_id.strip() for recipe in self.candidates):
+                raise ValueError("候选菜谱ID不能为空")
+
+            # 获取不同的菜谱ID
+            deduplicate_ids = {
+                recipe.recipe_id
+                for recipe in self.candidates
+            }
+            if len(deduplicate_ids) < 2:
+                raise ValueError("存在歧义时，至少需要两道不同的候选菜谱")
+
+        # 3. 未找到可靠匹配
+        elif self.status == "not_found":
+            # 3.1 判断 recipe_id 是否为 None
+            if self.recipe_id is not None:
+                raise ValueError("当not_found时，应该没有recipe_id")
+            # 3.2 判断候选列表是否为空
+            if self.candidates:
+                raise ValueError("当not_found时，应该没有candidates")
+        return self
+
+
+RetrievalStatus = Literal[
+    "success",
+    "ambiguous",
+    "not_found"
+]
+
+
+class RetrievalResponse(BaseModel):
+    """一次检索的响应。调用方根据状态决定生成回答、追问用户或提示未找到。"""
+
+    status: RetrievalStatus = Field(
+        description="success 表示检索成功，ambiguous 表示需要澄清，not_found 表示未找到可靠结果"
+    )
+
+    results: List[RetrievalResult] = Field(
+        default_factory=list,
+        description="仅在检索成功时提供，用于构建本轮回答的上下文"
+    )
+
+    candidates: List[RetrievalResult] = Field(
+        default_factory=list,
+        description="仅在菜名有歧义时提供，按检索顺序展示给用户选择"
+    )
+
+    @model_validator(mode="after")
+    def validate_retrieval_response(self):
+        """校验状态与两个列表的对应关系，避免把待确认的候选当作回答依据。"""
+        if self.status == "success":
+            # 推荐多道菜也属于成功，不能仅凭结果数量判断是否需要澄清。
+            if self.candidates:
+                raise ValueError("检索成功时，候选列表应该为空")
+            if not self.results:
+                raise ValueError("检索成功时，检索结果不应该为空")
+
+        elif self.status == "ambiguous":
+            # 用户尚未选定菜谱，此时只能展示候选。
+            if self.results:
+                raise ValueError("需要澄清时，检索结果列表必须为空")
+            # 多个别名可能指向同一道菜，按菜谱 ID 统计可选项。
+            if any(not item.recipe_id.strip() for item in self.candidates):
+                raise ValueError("候选菜谱 ID 不能为空")
+            if len({item.recipe_id for item in self.candidates}) < 2:
+                raise ValueError("需要澄清时，至少应有两道不同的候选菜谱")
+
+        elif self.status == "not_found":
+            # 没有可靠匹配时，两个列表都应保留空值。
+            if self.candidates or self.results:
+                raise ValueError("未找到可靠结果时，检索结果和候选列表都必须为空")
+        return self
 
 
 class GraphRetrievalModule:
@@ -39,11 +155,12 @@ class GraphRetrievalModule:
         self.score_threshold = score_threshold
         self.database = database
         # 延迟初始化向量检索资源
-        self.index_construction = None   # collection和embedding都在self.index_construction里
+        self.index_construction = None  # collection和embedding都在self.index_construction里
         pass
 
     def vector_search(self, query, is_deduplicate: bool = False, chunk_type: str | None = None,
-                      max_difficulty: float | None = None, top_k=5) -> List[RetrievalResult]:
+                      max_difficulty: float | None = None, top_k=5, apply_threshold: bool = True) -> List[
+        RetrievalResult]:
         # Milvus向量检索
         if top_k <= 0:
             return []
@@ -81,7 +198,7 @@ class GraphRetrievalModule:
         # 4.遍历result[0],将每条hit转换为字典
         for hit in results[0]:
             # 4.1 判断是否开启相似度阈值过滤
-            if self.score_threshold:
+            if self.score_threshold and apply_threshold:
                 # 判断当前相似度低于阈值 跳过这个结果
                 if hit.distance < self.score_threshold:
                     continue
@@ -125,7 +242,7 @@ class GraphRetrievalModule:
         # where_clause 保存查询条件
         # params保存查询参数
         if recipe_name:  # 1.判断是否传入菜名
-            where_clause = "r.name = $recipe_name"
+            where_clause = "r.name = $recipe_name OR $recipe_name IN coalesce(r.aliases,[])"
             params = {"recipe_name": recipe_name}
         elif recipe_ids:  # 2.判断是否传入菜谱列表
             where_clause = "r.nodeId IN $recipe_ids"
@@ -143,7 +260,6 @@ class GraphRetrievalModule:
             r.category AS category,
             r.difficulty AS difficulty,
             r.description AS description,
-
             [(r)-[rel:REQUIRES]->(i:Ingredient) |
                 {{
                     name: i.name,
@@ -216,37 +332,65 @@ class GraphRetrievalModule:
         expr = " and ".join(conditions) if conditions else None
         return expr
 
-    def retrieve(self, intent: QueryIntent) -> List[RetrievalResult]:
+    def retrieve(self, intent: QueryIntent) -> RetrievalResponse:
         """根据用户意图自动选择合适的检索策略"""
 
         # 1.获取用户的意图列表
         if intent is None:
-            return []
+            return RetrievalResponse(status="not_found")
 
-        # 如果用户指定了菜名，优先进行图谱精确查询
+        # 如果用户指定了菜名，优先进行图谱精确查询,如果图谱检索失败 则用别名检索
         if intent.recipe_name:
-            graph_results = self.graph_search(recipe_name=intent.recipe_name)
-            return [RetrievalResult(**graph_result) for graph_result in graph_results]
+            # 1. 优先使用标准菜名和别名进行图谱精确查询
+            graph_results = self.graph_search(
+                recipe_name=intent.recipe_name
+            )
+            # 2. 精确匹配失败时，使用名称向量检索进行兜底
+            if not graph_results:
+                name_matched_results = self._resolve_recipe_name(recipe_name=intent.recipe_name)
+                if name_matched_results.status == "matched":
+                    recipe_id = name_matched_results.recipe_id
+                    # 2.1. 获得可信的菜谱ID后，回查知识图谱
+                    if isinstance(recipe_id, str) and recipe_id.strip():
+                        graph_results = self.graph_search(
+                            recipe_ids=[recipe_id]
+                        )
+                elif name_matched_results.status == "ambiguous":
+                    recipe_ids = [result.recipe_id for result in name_matched_results.candidates]
+                    graph_results = self.graph_search(recipe_ids)
+                    ambiguous_candidates = [RetrievalResult(**graph_result)for graph_result in graph_results]
+                    return RetrievalResponse(status="ambiguous", candidates=ambiguous_candidates)
+
+                else:
+                    return RetrievalResponse(status="not_found")
+            # 4. 统一转换为检索结果对象
+            results = [RetrievalResult(**graph_result)for graph_result in graph_results]
+            return RetrievalResponse(status="success", results=results)
 
         # 2.判断是否为多意图列表
         if len(intent.intents) > 1:
-            return self.hybrid_search(query=intent.search_query, max_difficulty=intent.max_difficulty,
+            results = self.hybrid_search(query=intent.search_query, max_difficulty=intent.max_difficulty,
                                       top_k=intent.top_k)
+            return RetrievalResponse(status="success", results=results)
         # 3.判断是否为食材查询
         if "ingredients" in intent.intents:
-            return self.vector_search(query=intent.search_query, chunk_type="ingredients",
+            results = self.vector_search(query=intent.search_query, chunk_type="ingredients",
                                       max_difficulty=intent.max_difficulty, top_k=intent.top_k)
+            return RetrievalResponse(status="success", results=results)
         # 4. 判断是否为步骤查询
         if "steps" in intent.intents:
-            return self.vector_search(query=intent.search_query, chunk_type="steps",
+            results = self.vector_search(query=intent.search_query, chunk_type="steps",
                                       max_difficulty=intent.max_difficulty, top_k=intent.top_k)
+            return RetrievalResponse(status="success", results=results)
         # 5. 判断是否为菜谱推荐
         if "recommendation" in intent.intents:
-            return self.hybrid_search(query=intent.search_query, max_difficulty=intent.max_difficulty,
+            results = self.hybrid_search(query=intent.search_query, max_difficulty=intent.max_difficulty,
                                       top_k=intent.top_k)
+            return RetrievalResponse(status="success", results=results)
         # 6. 其他情况使用混合检索
 
-        return self.hybrid_search(query=intent.search_query, max_difficulty=intent.max_difficulty, top_k=intent.top_k)
+        results = self.hybrid_search(query=intent.search_query, max_difficulty=intent.max_difficulty, top_k=intent.top_k)
+        return RetrievalResponse(status="success", results=results)
 
     def _ensure_vector_ready(self):
         """确保向量检索所需的资源已经初始化"""
@@ -257,8 +401,86 @@ class GraphRetrievalModule:
             index_construction = GraphIndexConstructionModule()
             # 3. 加载 Milvus 集合
             index_construction.collection.load()
+            index_construction.name_collection.load()
             # 4.赋值给self
             self.index_construction = index_construction
 
+    def _resolve_recipe_name(self, recipe_name: str, min_score: float = 0.70, min_margin: float = 0.05) -> NameMatchResult:
+        """通过向量检索寻找可信的候选菜谱ID。"""
+        if not recipe_name:
+            return NameMatchResult(status="not_found")
 
+        vector_results = self._search_recipe_names(recipe_name=recipe_name, top_k=5)
+        # 没有候选结果
+        if not vector_results:
+            return NameMatchResult(status="not_found")
 
+        top1 = vector_results[0]
+        # 最高相似度低于最低阈值，判定为没有可靠匹配
+        if top1.score < min_score:
+            return NameMatchResult(status="not_found")
+
+        # 判断向量检索结果中相似度分数相近的候选
+        # 第一名已经通过最低相似度校验
+        candidates = [top1]
+        # 从第二名开始遍历，避免重复添加第一名
+        for result in vector_results[1:]:
+            margin = top1.score - result.score
+            if margin <= min_margin and not math.isclose(
+                margin, min_margin, abs_tol=1e-7
+            ):
+                candidates.append(result)
+            else:
+                break
+        if len(candidates) >= 2:
+            return NameMatchResult(status="ambiguous", candidates=candidates)
+
+        return NameMatchResult(status="matched", recipe_id=top1.recipe_id)
+
+    def _search_recipe_names(self, recipe_name: str, top_k: int = 5) -> List[RetrievalResult]:
+        """通过动态超额召回获取不同菜谱的名称候选"""
+        # 1.参数校验
+        if top_k <= 0 or not recipe_name.strip():
+            return []
+        # 2.确保向量检索资源已经初始化
+        self._ensure_vector_ready()
+        # 3.生成查询向量，只执行一次
+        query_vector = self.index_construction.embeddings.embed_query(recipe_name)
+
+        # 4.初始化召回数量和最大召回上限
+        max_fetch_k = 100
+        fetch_k = min(top_k * 2, max_fetch_k)
+
+        while True:
+            # 5.调用Milvus检索，limit使用fetch_k
+            results = self.index_construction.name_collection.search(
+                data=[query_vector],
+                anns_field="embedding",
+                param={
+                    "metric_type": "COSINE",
+                    "params": {}
+                },
+                limit=fetch_k,
+                output_fields=[
+                    "recipe_id",
+                    "name",
+                    "matched_name",
+                    "name_id"
+                ]
+            )
+            search_results = []
+            for hit in results[0]:
+                result = RetrievalResult(
+                    recipe_id=hit.entity.get("recipe_id"),
+                    name=hit.entity.get("name"),
+                    matched_name=hit.entity.get("matched_name"),
+                    score=hit.distance
+                )
+                search_results.append(result)
+            deduplicated_results = self._deduplicate_results(search_results, top_k)
+
+            if len(deduplicated_results) >= top_k \
+                    or fetch_k >= max_fetch_k \
+                    or len(search_results) < fetch_k:
+                return deduplicated_results
+            fetch_k = min(fetch_k * 2, max_fetch_k)

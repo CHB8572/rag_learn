@@ -5,8 +5,8 @@ QueryRetrievalModule.py
 创建时间：2026/12/21
 """
 from pydantic import BaseModel, Field, ValidationError
-from typing import Literal
-from langchain_core.messages import SystemMessage, HumanMessage
+from typing import Literal, List
+from langchain_core.messages import SystemMessage, HumanMessage, BaseMessage
 from langchain_core.exceptions import OutputParserException
 from openai import (
     APITimeoutError,
@@ -14,6 +14,7 @@ from openai import (
     RateLimitError,
     InternalServerError
 )
+
 
 # 定义允许的意图类型
 IntentType = Literal[
@@ -34,7 +35,7 @@ class QueryIntent(BaseModel):
 
     recipe_name: str | None = Field(
         default=None,
-        description="用户明确提到的菜谱名称"
+        description="当前问题明确指定或结合历史对话能够唯一确定的菜谱名称"
     )
 
     max_difficulty: int | None = Field(
@@ -56,6 +57,11 @@ class QueryIntent(BaseModel):
         description="用于向量检索的查询文本"
     )
 
+    clarification_question: str | None = Field(
+        default=None,
+        description="当用户问题存在无法消除的歧义时，需要向用户提出的澄清问题，否则为null"
+    )
+
 
 class QueryUnderstandingModule:
     """负责用户意图识别，实体提取和查询改写"""
@@ -67,7 +73,7 @@ class QueryUnderstandingModule:
             method="function_calling"
         )
 
-    def understand_query(self, query: str) -> QueryIntent:
+    def understand_query(self, query: str, history: List[BaseMessage] | None = None) -> QueryIntent:
         """将自然语言转换为结构化查询对象 识别用户意图 识别失败时降级为普通向量检索"""
         if not query.strip():
             raise ValueError("用户问题不能为空")
@@ -85,20 +91,51 @@ class QueryUnderstandingModule:
 
         参数提取规则：
         1. 一个问题可以包含多个意图。
-        2. 用户明确提到菜名时提取recipe_name，否则为null。
-        3. 用户明确指定最高难度时提取max_difficulty。
-        4. 如果用户要求简单、适合新手，最高难度设为2。
-        5. 如果用户没有难度要求，max_difficulty为null。
-        6. 推荐菜品时提取用户要求的数量，默认返回5道。
-        7. 查询一道具体菜谱时，top_k设为1。
-        8. search_query应保留核心检索语义，去除无关的客套表达。
+        2. 优先提取当前问题明确指定的菜名，若未明确指定，可以根据历史消息补全能够唯一确定的菜名，无法确定时recipe_name为null。
+        3. 若用户用序号或者类似次序指代菜名时，可以根据历史消息补全对应的菜名，无法确定时recipe_name为null。
+        4. 用户明确指定最高难度时提取max_difficulty。
+        5. 如果用户要求简单、适合新手，最高难度设为2。
+        6. 如果用户没有难度要求，max_difficulty为null。
+        7. 推荐菜品时提取用户要求的数量，默认返回5道。
+        8. 查询一道具体菜谱时，top_k设为1。
+        9. search_query应保留核心检索语义，去除无关的客套表达；并且用替代后的菜名去替换那些意义不明的用词。
+        10. 当用户正在回答上一轮的澄清问题时，应结合历史候选菜名和用户之前尚未完成的查询意图，还原完整的检索需求。
+        11. 当用户明确切换话题时，以当前问题为准，避免继承无关的历史菜名和筛选条件。
+        12. 当用户解决了之前的歧义时，clarification_question应设为null。
+        
+        
+        主动澄清规则：
+        1. 用户的查询意图明确，不代表查询对象明确，需要分别判断查询意图和菜谱名称。
+        2. 当用户使用“它”“这道菜”“这个”等指代词，且历史对话中存在多个可能的候选菜谱，无法唯一确定指代对象时，必须向用户追问。
+        3. 禁止在缺少明确依据时，自行选择第一道菜、最后一道菜或任意一道候选菜谱。
+        4. 需要澄清时：
+           - recipe_name设为null。
+           - 保留已经识别出的查询意图。
+           - clarification_question生成包含候选菜名的澄清问题。
+        5. 当历史对话中只有一道明确的候选菜谱时， 可以直接补全菜名，无需追问。
+        6. 当用户请求推荐菜谱时，即使没有明确菜名，也不需要因此追问。
+        7. 当用户明确指定菜名或使用可以唯一确定菜谱的序号时，无需追问，clarification_question设为null。
+        
+        
+        历史对话使用规则：
+        1. 历史对话仅用于理解用户的上下文、指代关系和真实意图。
+        2. 菜谱名称、食材、用量和制作步骤等事实信息，必须以本轮提供的参考菜谱资料为依据。
+        3. 当历史回答与本轮参考菜谱资料发生冲突时，以本轮参考菜谱资料为准。
+        4. 当本轮参考菜谱资料缺少必要信息时，不得直接使用历史回答中的信息进行补充。
+        5. 如果用户切换话题，应忽略无关的历史对话。
+        6. 可以结合历史对话中用户明确表达的饮食偏好进行推荐。
+        7. 当用户明确改变偏好时，以用户最新表达的偏好为准。
+        
+           
         """
 
         # 3.构建SystemMessage和HumanMessage
-        messages = [
-            SystemMessage(content=system_prompt),
-            HumanMessage(content=query)
-        ]
+        messages = [SystemMessage(content=system_prompt)]
+        # 如果存在历史消息，就把历史消息添加到表中
+        if history:
+            messages.extend(history)
+        # 添加当前用户问题
+        messages.append(HumanMessage(content=query))
 
         try:
             # 调用大模型进行结构化意图识别

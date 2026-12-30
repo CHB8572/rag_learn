@@ -7,6 +7,7 @@ GraphIndexConstructionModule.py
 from pathlib import Path
 from dotenv import load_dotenv
 import os
+import hashlib
 from langchain_huggingface import HuggingFaceEmbeddings
 from typing import List
 from langchain_core.documents import Document
@@ -32,12 +33,14 @@ class GraphIndexConstructionModule:
         self.embeddings = None
         self.vectorstore = None
         self.collection = None
+        self.name_collection = None
         self._load_embedding_model()
         self._connect_milvus()
+        self._create_name_collection()
         self._create_collection()
 
     def _load_embedding_model(self):
-        # 加载Embedding模型
+        """加载Embedding模型"""
         self.embeddings = HuggingFaceEmbeddings(
             model_name=self.model_name,
             model_kwargs={"device": "cpu"},
@@ -86,7 +89,7 @@ class GraphIndexConstructionModule:
             enable_dynamic_field=False
         )
         # 5.创建Collection并保存到self.collection
-        print("开始创建Collection...")
+        print("开始创建RecipeChunksCollection...")
         self.collection = Collection(schema=schema, name=collection_name)
 
     def _generate_embeddings(self, documents: List[Document]) -> List[List[float]]:
@@ -143,4 +146,105 @@ class GraphIndexConstructionModule:
             entities.append(entity)
 
         return entities
+
+    def _create_name_collection(self):
+        """创建或获取菜谱名称向量集合。"""
+        # 1. 定义集合名称
+        collection_name = "recipe_names"
+        # 2. 判断集合是否已经存在
+        if utility.has_collection(collection_name):
+            self.name_collection = Collection(collection_name)
+            return
+        # 3. 定义集合字段
+        fields = [
+            FieldSchema(name="recipe_id", dtype=DataType.VARCHAR, max_length=64),
+            FieldSchema(name="matched_name", dtype=DataType.VARCHAR, max_length=512),
+            FieldSchema(name="name_id", dtype=DataType.VARCHAR, max_length=128, is_primary=True, auto_id=False),
+            FieldSchema(name="embedding", dtype=DataType.FLOAT_VECTOR, dim=512),
+            FieldSchema(name="name", dtype=DataType.VARCHAR, max_length=512)
+        ]
+        # 4. 创建CollectionSchema
+        collection_schema = CollectionSchema(
+            fields=fields,
+            description="中式菜谱别名向量集合"
+        )
+        # 5. 创建集合并赋值给self.name_collection
+        print("开始创建RecipeNameCollection...")
+        self.name_collection = Collection(schema=collection_schema, name=collection_name)
+
+    @staticmethod
+    def _generate_name_id(recipe_id: str, matched_name: str) -> str:
+        """根据菜谱ID和名称生成稳定的向量记录主键。"""
+        # 1. 拼接菜谱ID和名称
+        text = f"{recipe_id}: {matched_name.strip()}"
+
+        # 2. 将字符串转换为UTF-8字节数据
+        text_bytes = text.encode("utf-8")
+
+        # 3. 计算SHA-256摘要并返回十六进制字符串
+        return hashlib.sha256(text_bytes).hexdigest()
+
+    def _generate_name_embeddings(self, records: List[dict]) -> List[List[float]]:
+        """将菜谱标准名称和别名批量转换为向量。"""
+
+        # 1. 判断输入是否为空
+        if not records:
+            return []
+        # 2. 提取所有需要向量化的名称
+        texts = [record["matched_name"] for record in records]
+        # 3. 调用Embedding模型进行批量向量化,并返回
+        return self.embeddings.embed_documents(texts)
+
+    def _prepare_name_entities(self, records: List[dict], vectors: List[List[float]]) -> List[dict]:
+        """将菜谱名称记录和向量组装为Milvus实体数据。"""
+        # 1. 创建保存实体的列表
+        name_entities = []
+        # 2. 使用zip同时遍历名称记录和向量
+        for record, vector in zip(records, vectors, strict=True):
+            # 3. 调用_generate_name_id生成稳定主键
+            name_id = self._generate_name_id(record["recipe_id"], record["matched_name"])
+            # 4. 构建包含五个字段的实体字典
+            entity = {
+                **record,
+                "name_id": name_id,
+                "embedding": vector
+            }
+
+            # 5. 将实体添加到列表
+            name_entities.append(entity)
+        # 6. 返回实体列表
+        return name_entities
+
+    def build_name_index(self, records: List[dict]):
+        """构建菜谱名称向量索引。"""
+
+        # 1. 判断原始记录是否为空
+        if not records:
+            return
+        # 2. 调用_generate_name_embeddings生成向量
+        embeddings = self._generate_name_embeddings(records)
+        # 3. 调用_prepare_name_entities构建实体
+        entities = self._prepare_name_entities(records, embeddings)
+        # 4. 将实体批量写入名称集合
+        result = self.name_collection.upsert(entities)
+        # 5. 持久化数据
+        self.name_collection.flush()   # 将已写入的数据进行持久化，并封闭当前的数据段
+        print(f"成功写入{result.upsert_count}条名称向量")
+        # 6. 创建向量索引
+        name_index_params = {
+            "index_type": "FLAT",
+            "metric_type": "COSINE",  # 相似度计算方式
+            "params": {
+                # "nlist" :16   # 聚类的数量
+            }
+        }
+        if not self.name_collection.has_index():
+            self.name_collection.create_index(
+                field_name="embedding",
+                index_params=name_index_params
+            )
+        # 7. 加载集合
+        self.name_collection.load()
+
+
 
